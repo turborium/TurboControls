@@ -1495,7 +1495,8 @@ begin
   // inherited defaults
   SetInitialBounds(0, 0, GetControlClassDefaultSize().CX, GetControlClassDefaultSize().CY);
   TabStop := True;
-  ControlStyle := ControlStyle + [csCaptureMouse];
+  ControlStyle := ControlStyle - [csCaptureMouse];
+  TurboControlStyle := TurboControlStyle + [TTurboControlStyle.NativeCaptureMouse];
 
   // need update
   FNeedUpdateRangeBitmap := True;
@@ -3026,7 +3027,8 @@ begin
   // inherited defaults
   SetInitialBounds(0, 0, GetControlClassDefaultSize().CX, GetControlClassDefaultSize().CY);
   TabStop := True;
-  ControlStyle := ControlStyle + [csCaptureMouse];
+  ControlStyle := ControlStyle - [csCaptureMouse];
+  TurboControlStyle := TurboControlStyle + [TTurboControlStyle.NativeCaptureMouse];
 
   // need update
   FNeedUpdateRangeBitmap := True;
@@ -4480,7 +4482,8 @@ begin
 
   TabStop := True;
   SetInitialBounds(0, 0, GetControlClassDefaultSize().CX, GetControlClassDefaultSize().CY);
-  ControlStyle := ControlStyle + [csCaptureMouse];
+  ControlStyle := ControlStyle - [csCaptureMouse];
+  TurboControlStyle := TurboControlStyle + [TTurboControlStyle.NativeCaptureMouse];
 end;
 
 destructor TTurboCustomCell.Destroy();

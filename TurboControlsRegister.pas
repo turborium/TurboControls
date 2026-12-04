@@ -27,13 +27,34 @@ unit TurboControlsRegister;
 interface
 
 uses
-  Classes, SysUtils, TurboPickers, TurboCommonControls;
+  Classes, SysUtils, Forms, TurboPickers, TurboCommonControls, GraphPropEdits, PropEdits, ImgList, Controls,
+  ComponentEditors, ImageListEditor, ObjInspStrConsts;
 
 {$R 'icons.rc' 'icons.res'}
 
 procedure Register();
 
 implementation
+
+type
+  TTurboToggleBoxIndexEditor = class(TImageIndexPropertyEditor)
+  protected
+    function GetImageList(): TCustomImageList; override;
+  end;
+
+function TTurboToggleBoxIndexEditor.GetImageList(): TCustomImageList;
+var
+  Component: TPersistent;
+begin
+  Component := GetComponent(0);
+  if Component is TTurboToggleBox then
+  begin
+    Result := TTurboToggleBox(Component).Images;
+  end else
+  begin
+    Result := nil;
+  end;
+end;
 
 procedure Register();
 begin
@@ -52,8 +73,13 @@ begin
     TTurboFloatAxisPicker,
     TTurboScrollBox,
     TTurboDropDownButton,
-    TTurboNotebook
+    TTurboDropDownBitBtn,
+    TTurboNotebook,
+    TTurboToggleBox,
+    TTurboTintImageList
   ]);
+
+  RegisterPropertyEditor(TypeInfo(TImageIndex), TTurboToggleBox, 'ImageIndex', TTurboToggleBoxIndexEditor);
 end;
 
 end.

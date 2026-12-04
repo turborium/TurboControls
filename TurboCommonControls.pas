@@ -27,7 +27,8 @@ unit TurboCommonControls;
 interface
 
 uses
-  Classes, SysUtils, Forms, LCLIntf, LMessages, StdCtrls, Menus, Controls, ComCtrls, ExtendedNotebook;
+  Classes, SysUtils, Types, Math, Forms, LCLIntf, LMessages, StdCtrls, Menus, Controls, ComCtrls, ImgList, Themes,
+  LCLType, Graphics, Buttons, IntfGraphics, WSReferences, TurboControls, FpImage, ExtendedNotebook;
 
 type
 
@@ -57,7 +58,22 @@ type
   TTurboDropDownButton = class(TButton)
   private
     FDropDownMenu: TPopupMenu;
-    FLastDropDownTick: QWord;
+    procedure SetDropDownMenu(Value: TPopupMenu);
+  protected
+    procedure Notification(Component: TComponent; Operation: TOperation); override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+  public
+    procedure Click(); override;
+  published
+    property DropDownMenu: TPopupMenu read FDropDownMenu write SetDropDownMenu;
+  end;
+
+  { TTurboDropDownBitBtn }
+
+  TTurboDropDownBitBtn = class(TBitBtn)
+  private
+    FDropDownMenu: TPopupMenu;
     procedure SetDropDownMenu(Value: TPopupMenu);
   protected
     procedure Notification(Component: TComponent; Operation: TOperation); override;
@@ -130,7 +146,225 @@ type
     property OnPageChange: TTurboNotebookPageChangeEvent read FOnPageChange write FOnPageChange;
   end;
 
+  { TTurboToggleBox }
+
+  TTurboToggleBox = class(TToggleBox)
+  private
+    FImageIndex: TImageIndex;
+    FImages: TCustomImageList;
+    FImageChangeLink: TChangeLink;
+    FImageSpace: Integer;
+    procedure ImageListChange(Sender: TObject);
+    procedure SetImageIndex(Value: TImageIndex);
+    procedure SetImages(Value: TCustomImageList);
+    procedure SetImageSpace(Value: Integer);
+  protected
+    procedure CalculatePreferredSize(var PreferredWidth, PreferredHeight: Integer; WithThemeSpace: Boolean); override;
+    procedure Notification(Component: TComponent; Operation: TOperation); override;
+    procedure WMPaint(var Message: TLMPaint); message LM_PAINT;
+  public
+    constructor Create(Owner: TComponent); override;
+    destructor Destroy(); override;
+    procedure AutoAdjustLayout(Mode: TLayoutAdjustmentPolicy; const FromPPI, ToPPI, OldFormWidth, NewFormWidth: Integer); override;
+  published
+    property Images: TCustomImageList read FImages write SetImages;
+    property ImageIndex: TImageIndex read FImageIndex write SetImageIndex default -1;
+    property ImageSpace: Integer read FImageSpace write SetImageSpace default -1;
+  end;
+
+  { TTurboTintImageList }
+
+  TTurboTintImageList = class;
+
+  { TTurboTintImageListResolution }
+
+  TTurboTintImageListResolution = class(TCustomImageListResolution)
+  protected
+    function WSCreateReference(Params: TCreateParams): PWSReference; override;
+  public
+    procedure RefreshTint();
+  end;
+
+  { TTurboTintImageList }
+
+  TTurboTintImageList = class(TImageList)
+  private
+    FTintColor: TColor;
+    FChangeLink: TChangeLink;
+    procedure SetTintColor(Value: TColor);
+    procedure ImageListChanged(Sender: TObject);
+  protected
+    function GetResolutionClass(): TCustomImageListResolutionClass; override;
+  public
+    constructor Create(Owner: TComponent); override;
+    destructor Destroy(); override;
+    procedure Refresh();
+  published
+    property TintColor: TColor read FTintColor write SetTintColor default clDefault;
+  end;
+
+procedure RecolorImageList(List: TCustomImageList; Color: TColor);
+
 implementation
+
+uses
+  WSImgList;
+
+procedure RecolorImageList(List: TCustomImageList; Color: TColor);
+var
+  FPColor: TFPColor;
+  ResolutionIndex, ImageIndex: Integer;
+  X, Y: Integer;
+  Resolution: TCustomImageListResolution;
+  Bitmap: TBitmap;
+  IntfImage: TLazIntfImage;
+  Pixel: TFPColor;
+begin
+  FPColor := TColorToFPColor(Color);
+
+  List.BeginUpdate();
+  try
+    for ResolutionIndex := 0 to List.ResolutionCount - 1 do
+    begin
+      Resolution := List.ResolutionByIndex[ResolutionIndex];
+
+      for ImageIndex := 0 to Resolution.Count - 1 do
+      begin
+        Bitmap := TBitmap.Create();
+        try
+          Resolution.GetBitmap(ImageIndex, Bitmap);
+
+          IntfImage := Bitmap.CreateIntfImage();
+          try
+            for Y := 0 to IntfImage.Height - 1 do
+              for X := 0 to IntfImage.Width - 1 do
+              begin
+                IntfImage.GetInternalColorProc(X, Y, Pixel);
+                Pixel.Red := FPColor.Red;
+                Pixel.Green := FPColor.Green;
+                Pixel.Blue := FPColor.Blue;
+                IntfImage.SetInternalColorProc(X, Y, Pixel);
+              end;
+            Bitmap.LoadFromIntfImage(IntfImage);
+          finally
+            IntfImage.Free();
+          end;
+          List.Replace(ImageIndex, Bitmap, nil, False);
+        finally
+          Bitmap.Free();
+        end;
+      end;
+    end;
+  finally
+    List.EndUpdate();
+  end;
+end;
+
+{ TTurboTintImageListResolution }
+
+function TTurboTintImageListResolution.WSCreateReference(Params: TCreateParams): PWSReference;
+var
+  OriginalData: array of TRGBAQuad;
+  PixelCount: Integer;
+  Tint: TColor;
+  I: Integer;
+begin
+  Tint := TTurboTintImageList(ImageList).FTintColor;
+
+  if (Tint = clNone) or (Count = 0) then
+  begin
+    exit(inherited WSCreateReference(Params));
+  end;
+
+  if Tint = clDefault then
+  begin
+    Tint := ColorToRGB(clBtnText);
+  end;
+
+  Tint := ColorToRGB(Tint);
+
+  // make array
+  PixelCount := Count * Width * Height;
+  SetLength(OriginalData, PixelCount);
+  Move(FData[0], OriginalData[0], PixelCount * SizeOf(TRGBAQuad));
+
+  try
+    for I := 0 to PixelCount - 1 do
+    begin
+      FData[I].Red := Byte(Tint and $FF);
+      FData[I].Green := Byte((Tint shr 8) and $FF);
+      FData[I].Blue := Byte((Tint shr 16) and $FF);
+    end;
+    Result := inherited WSCreateReference(Params);
+  finally
+    Move(OriginalData[0], FData[0], PixelCount * SizeOf(TRGBAQuad));
+  end;
+end;
+
+procedure TTurboTintImageListResolution.RefreshTint();
+begin
+  UpdateReference();
+end;
+
+{ TTurboTintImageList }
+
+constructor TTurboTintImageList.Create(Owner: TComponent);
+begin
+  inherited Create(Owner);
+
+  FTintColor := clDefault;
+
+  FChangeLink := TChangeLink.Create();
+  FChangeLink.OnChange := ImageListChanged;
+  RegisterChanges(FChangeLink);
+end;
+
+destructor TTurboTintImageList.Destroy();
+begin
+  if FChangeLink <> nil then
+  begin
+    UnRegisterChanges(FChangeLink);
+    FChangeLink.Free();
+    FChangeLink := nil;
+  end;
+  inherited Destroy();
+end;
+
+procedure TTurboTintImageList.SetTintColor(Value: TColor);
+begin
+  if FTintColor = Value then
+  begin
+    exit;
+  end;
+
+  FTintColor := Value;
+  MarkAsChanged();
+  Change();
+end;
+
+procedure TTurboTintImageList.ImageListChanged(Sender: TObject);
+var
+  Resolution: TCustomImageListResolution;
+begin
+  for Resolution in Resolutions do
+  begin
+    if Resolution is TTurboTintImageListResolution then
+    begin
+      TTurboTintImageListResolution(Resolution).RefreshTint();
+    end;
+  end;
+end;
+
+function TTurboTintImageList.GetResolutionClass(): TCustomImageListResolutionClass;
+begin
+  Result := TTurboTintImageListResolution;
+end;
+
+procedure TTurboTintImageList.Refresh();
+begin
+  Change();
+end;
+
 
 { TTurboScrollBox }
 
@@ -208,51 +442,77 @@ end;
 
 procedure TTurboDropDownButton.KeyDown(var Key: Word; Shift: TShiftState);
 begin
-  if GetTickCount64() >= FLastDropDownTick then
-  begin
-    FLastDropDownTick := 0;
-  end;
+  PrepareDropDownPopup(Self, FDropDownMenu);
 
   inherited KeyDown(Key, Shift);
 end;
 
 procedure TTurboDropDownButton.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
-  if GetTickCount64() >= FLastDropDownTick then
-  begin
-    FLastDropDownTick := 0;
-  end;
+  PrepareDropDownPopup(Self, FDropDownMenu);
 
   inherited MouseDown(Button, Shift, X, Y);
 end;
 
 procedure TTurboDropDownButton.Click();
-var
-  Point: TPoint;
 begin
-  // ignore too early click
-  if FLastDropDownTick <> 0 then
-  begin
-    FLastDropDownTick := 0;
-    inherited Click();
-    exit;
-  end;
-
-  // show PopUp
-  if FDropDownMenu <> nil then
-  begin
-    FDropDownMenu.PopupComponent := Self;
-    Point := ClientToScreen(TPoint.Create(0, Height));
-    FDropDownMenu.PopUp(Point.X, Point.Y);
-  end;
-
-  // MUSTDIE HACK:
-  // TrackPopupMenuEx uses its own modal menu tracking.
-  // After it returns, the next Click on the button may be either the click that closed the popup
-  // or a new click. These cases are indistinguishable, so ignore Click briefly.
-  FLastDropDownTick := GetTickCount64() + 100;
-
   inherited Click();
+
+  ShowDropDownPopup(Self, FDropDownMenu);
+end;
+
+{ TTurboDropDownBitBtn }
+
+procedure TTurboDropDownBitBtn.SetDropDownMenu(Value: TPopupMenu);
+begin
+  if FDropDownMenu <> Value then
+  begin
+    if FDropDownMenu <> nil then
+    begin
+      FDropDownMenu.RemoveFreeNotification(Self);
+    end;
+
+    FDropDownMenu := Value;
+
+    if FDropDownMenu <> nil then
+    begin
+      FDropDownMenu.FreeNotification(Self);
+    end;
+  end;
+end;
+
+procedure TTurboDropDownBitBtn.Notification(Component: TComponent; Operation: TOperation);
+begin
+  inherited Notification(Component, Operation);
+
+  if Operation = opRemove then
+  begin
+    if Component = FDropDownMenu then
+    begin
+      FDropDownMenu := nil
+    end;
+  end;
+end;
+
+procedure TTurboDropDownBitBtn.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  PrepareDropDownPopup(Self, FDropDownMenu);
+
+  inherited KeyDown(Key, Shift);
+end;
+
+procedure TTurboDropDownBitBtn.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  PrepareDropDownPopup(Self, FDropDownMenu);
+
+  inherited MouseDown(Button, Shift, X, Y);
+end;
+
+procedure TTurboDropDownBitBtn.Click();
+begin
+  inherited Click();
+
+  ShowDropDownPopup(Self, FDropDownMenu);
 end;
 
 { TTurboTabSheet }
@@ -432,6 +692,156 @@ begin
   if ActivePage is TTurboTabSheet then
   begin
     Result := TTurboTabSheet(ActivePage).FActiveContent;
+  end;
+end;
+
+{ TTurboToggleBox }
+
+constructor TTurboToggleBox.Create(Owner: TComponent);
+begin
+  inherited Create(Owner);
+
+  FImageIndex := -1;
+  FImageChangeLink := TChangeLink.Create();
+  FImageChangeLink.OnChange := ImageListChange;
+  FImageSpace := -1;
+end;
+
+destructor TTurboToggleBox.Destroy();
+begin
+  FImageChangeLink.Free();
+
+  inherited Destroy();
+end;
+
+procedure TTurboToggleBox.SetImages(Value: TCustomImageList);
+begin
+  if FImages <> Value then
+  begin
+    if FImages <> nil then
+    begin
+      FImages.UnRegisterChanges(FImageChangeLink);
+      FImages.RemoveFreeNotification(Self);
+    end;
+    FImages := Value;
+    if FImages <> nil then
+    begin
+      FImages.FreeNotification(Self);
+      FImages.RegisterChanges(FImageChangeLink);
+    end;
+    InvalidatePreferredSize();
+    AdjustSize();
+  end;
+end;
+
+procedure TTurboToggleBox.SetImageSpace(Value: Integer);
+begin
+  if Value < -1 then
+  begin
+    Value := -1;
+  end;
+
+  if FImageSpace <> Value then
+  begin
+    FImageSpace := Value;
+    InvalidatePreferredSize();
+    AdjustSize();
+  end;
+end;
+
+procedure TTurboToggleBox.CalculatePreferredSize(var PreferredWidth, PreferredHeight: Integer; WithThemeSpace: Boolean);
+var
+  ImagesSize: TSize;
+  Space: Integer;
+begin
+  if (FImages = nil) or (FImageIndex = -1) then
+  begin
+    inherited CalculatePreferredSize(PreferredWidth, PreferredHeight, WithThemeSpace);
+  end else
+  begin
+    if FImageSpace = -1 then
+    begin
+      Space := Scale96ToFont(4);
+    end else
+    begin
+      Space := FImageSpace;
+    end;
+    ImagesSize := FImages.SizeForPPI[0, Font.PixelsPerInch];
+    PreferredWidth := ImagesSize.Width + Space * 2;
+    PreferredHeight := ImagesSize.Height + Space * 2;
+  end;
+end;
+
+procedure TTurboToggleBox.ImageListChange(Sender: TObject);
+begin
+  InvalidatePreferredSize();
+  AdjustSize();
+  Invalidate();
+end;
+
+procedure TTurboToggleBox.SetImageIndex(Value: TImageIndex);
+begin
+  if Value < -1 then
+  begin
+    Value := -1;
+  end;
+
+  if FImageIndex <> Value then
+  begin
+    FImageIndex := Value;
+
+    InvalidatePreferredSize();
+    AdjustSize();
+  end;
+end;
+
+procedure TTurboToggleBox.Notification(Component: TComponent; Operation: TOperation);
+begin
+  inherited Notification(Component, Operation);
+
+  if (Component = FImages) and (Operation = opRemove) then
+  begin
+    FImages := nil;
+  end;
+end;
+
+procedure TTurboToggleBox.AutoAdjustLayout(Mode: TLayoutAdjustmentPolicy; const FromPPI, ToPPI, OldFormWidth, NewFormWidth: Integer);
+begin
+  inherited AutoAdjustLayout(Mode, FromPPI, ToPPI, OldFormWidth, NewFormWidth);
+
+  if FImageSpace <> -1 then
+  begin
+    FImageSpace := MulDiv(FImageSpace, ToPPI, FromPPI);
+  end;
+end;
+
+procedure TTurboToggleBox.WMPaint(var Message: TLMPaint);
+var
+  Canvas: TCanvas;
+  ImagesSize: TSize;
+begin
+  if (csDestroying in ComponentState) or (not HandleAllocated) then
+  begin
+    exit;
+  end;
+
+  Include(FControlState, csCustomPaint);
+  try
+    inherited;
+
+    Canvas := TCanvas.Create();
+    try
+      Canvas.Handle := Message.DC;
+      if (FImages <> nil) and (FImageIndex <> -1) and (FImageIndex < FImages.Count) then
+      begin
+        ImagesSize := FImages.SizeForPPI[0, Font.PixelsPerInch];
+        FImages.DrawForPPI(Canvas, Width div 2 - ImagesSize.Width div 2, Height div 2 - ImagesSize.Height div 2, FImageIndex, 0, Font.PixelsPerInch, GetCanvasScaleFactor(), Enabled);
+      end;
+    finally
+      Canvas.Free();
+    end;
+  finally
+    Exclude(FControlState, csCustomPaint);
   end;
 end;
 

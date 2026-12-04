@@ -27,7 +27,7 @@ unit TurboControls;
 interface
 
 uses
-  Classes, Math, SysUtils, Graphics, Controls, LMessages, Forms, TurboGraphics;
+  Classes, Math, SysUtils, Graphics, Controls, LMessages, Forms, LCLIntf, Menus, TurboGraphics;
 
 type
 
@@ -227,22 +227,44 @@ type
     property Length: Double read GetLength;
   end;
 
+  { TTurboControlStyle }
+
+  TTurboControlStyle = (
+    NativeCaptureMouse
+  );
+
+  { TTurboControlStyles }
+
+  TTurboControlStyles = set of TTurboControlStyle;
+
   { TTurboCustomControl }
 
   TTurboCustomControl = class(TCustomControl)
   private
     FOnCancelMode: TNotifyEvent;
+    FTurboControlStyle: TTurboControlStyles;
     procedure UpdateOpaque();
     procedure WMCancelMode(var Message: TLMessage); message LM_CANCELMODE;
   protected
+    procedure WMLButtonDown(var Message: TLMLButtonDown); message LM_LBUTTONDOWN;
+    procedure WMRButtonDown(var Message: TLMRButtonDown); message LM_RBUTTONDOWN;
+    procedure WMMButtonDown(var Message: TLMMButtonDown); message LM_MBUTTONDOWN;
+    procedure WMLButtonDBLCLK(var Message: TLMLButtonDblClk); message LM_LBUTTONDBLCLK;
+    procedure WMRButtonDBLCLK(var Message: TLMRButtonDblClk); message LM_RBUTTONDBLCLK;
+    procedure WMMButtonDBLCLK(var Message: TLMMButtonDblClk); message LM_MBUTTONDBLCLK;
+    procedure WMLButtonUp(var Message: TLMLButtonUp); message LM_LBUTTONUP;
+    procedure WMRButtonUp(var Message: TLMRButtonUp); message LM_RBUTTONUP;
+    procedure WMMButtonUp(var Message: TLMMButtonUp); message LM_MBUTTONUP;
     property ParentBackground default True;
     procedure SetParentBackground(const ParentBackground: Boolean); override;
     function IsAllowFocus(): Boolean; virtual;
   public
     constructor Create(Owner: TComponent); override;
+    destructor Destroy(); override;
     function CanFocus(): Boolean; override;
     procedure TrySetFocus();
     property OnCancelMode: TNotifyEvent read FOnCancelMode write FOnCancelMode;
+    property TurboControlStyle: TTurboControlStyles read FTurboControlStyle write FTurboControlStyle;
   end;
 
   { TTurboTransparentBackground }
@@ -300,6 +322,9 @@ type
 
 procedure CreateFrame(Owner: TComponent; FrameClass: TCustomFrameClass; out Frame: TCustomFrame);
 
+procedure PrepareDropDownPopup(Control: TControl; PopupMenu: TPopupMenu);
+procedure ShowDropDownPopup(Control: TControl; PopupMenu: TPopupMenu);
+
 implementation
 
 procedure CreateFrame(Owner: TComponent; FrameClass: TCustomFrameClass; out Frame: TCustomFrame);
@@ -310,6 +335,107 @@ begin
   begin
     Frame.FixDesignFontsPPIWithChildren(Frame.DesignTimePPI);
   end;
+end;
+
+type
+
+  { TPopupMenuDebouncer }
+
+  TPopupMenuDebouncer = class
+  strict private
+    class var FPopupMenu: TPopupMenu;
+    class var FControl: TControl;
+    class var FShowTime: UInt64;
+    class procedure Notification(Component: TComponent; Operation: TOperation);
+    class procedure Reset();
+  public
+    class procedure PrepareControlPopup(Control: TControl; PopupMenu: TPopupMenu);
+    class procedure ShowControlPopup(Control: TControl; PopupMenu: TPopupMenu);
+    class destructor Destroy();
+  end;
+
+{ TPopupMenuDebouncer }
+
+class destructor TPopupMenuDebouncer.Destroy();
+begin
+  Reset();
+end;
+
+class procedure TPopupMenuDebouncer.Notification(Component: TComponent; Operation: TOperation);
+begin
+  if (Component = FPopupMenu) or (Component = FControl) then
+  begin
+    Reset();
+  end;
+end;
+
+class procedure TPopupMenuDebouncer.Reset();
+begin
+  if FPopupMenu <> nil then
+  begin
+    FPopupMenu.RemoveFreeNotification(FPopupMenu);
+    FPopupMenu := nil;
+  end;
+  if FControl <> nil then
+  begin
+    FControl.RemoveFreeNotification(FControl);
+    FControl := nil;
+  end;
+  FShowTime := 0;
+end;
+
+class procedure TPopupMenuDebouncer.PrepareControlPopup(Control: TControl; PopupMenu: TPopupMenu);
+begin
+  if (FControl <> Control) or (FPopupMenu <> PopupMenu) then
+  begin
+    Reset();
+  end;
+
+  if GetTickCount64() >= FShowTime + 100 then
+  begin
+    Reset();
+  end;
+end;
+
+class procedure TPopupMenuDebouncer.ShowControlPopup(Control: TControl; PopupMenu: TPopupMenu);
+var
+  Point: TPoint;
+begin
+  if (FControl <> Control) or (FPopupMenu <> PopupMenu) then
+  begin
+    Reset();
+  end;
+
+  // ignore too early open
+  if (FShowTime <> 0) or (PopupMenu = nil) then
+  begin
+    Reset();
+    exit;
+  end;
+
+  FControl := Control;
+  FPopupMenu := PopupMenu;
+
+  // show
+  FPopupMenu.PopupComponent := FControl;
+  Point := FControl.ClientToScreen(TPoint.Create(0, FControl.Height));
+  FPopupMenu.PopUp(Point.X, Point.Y);
+
+  // MUSTDIE HACK:
+  // TrackPopupMenuEx uses its own modal menu tracking.
+  // After it returns, the next Click on the button may be either the click that closed the popup
+  // or a new click. These cases are indistinguishable, so ignore Click briefly.
+  FShowTime := GetTickCount64();
+end;
+
+procedure PrepareDropDownPopup(Control: TControl; PopupMenu: TPopupMenu);
+begin
+  TPopupMenuDebouncer.PrepareControlPopup(Control, PopupMenu);
+end;
+
+procedure ShowDropDownPopup(Control: TControl; PopupMenu: TPopupMenu);
+begin
+  TPopupMenuDebouncer.ShowControlPopup(Control, PopupMenu);
 end;
 
 { TTurboPadding }
@@ -907,6 +1033,16 @@ begin
   ParentColor := True;
 end;
 
+destructor TTurboCustomControl.Destroy();
+begin
+  if HandleAllocated and (GetCapture() = Handle) then
+  begin
+    ReleaseCapture();
+  end;
+
+  inherited Destroy();
+end;
+
 function TTurboCustomControl.CanFocus(): Boolean;
 begin
   Result := inherited CanFocus() and IsAllowFocus();
@@ -930,12 +1066,119 @@ end;
 
 procedure TTurboCustomControl.WMCancelMode(var Message: TLMessage);
 begin
+  if TTurboControlStyle.NativeCaptureMouse in TurboControlStyle then
+  begin
+    if GetCapture() = Handle then
+    begin
+      ReleaseCapture();
+    end;
+  end;
+
   inherited;
 
   if Assigned(FOnCancelMode) then
   begin
     FOnCancelMode(Self);
   end;
+end;
+
+procedure TTurboCustomControl.WMLButtonDown(var Message: TLMLButtonDown);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbLeft in CaptureMouseButtons) and (GetCapture() <> Handle) then
+  begin
+    SetCapture(Handle);
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMRButtonDown(var Message: TLMRButtonDown);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbRight in CaptureMouseButtons) and (GetCapture() <> Handle) then
+  begin
+    SetCapture(Handle);
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMMButtonDown(var Message: TLMMButtonDown);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbMiddle in CaptureMouseButtons) and (GetCapture() <> Handle) then
+  begin
+    SetCapture(Handle);
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMLButtonDBLCLK(var Message: TLMLButtonDblClk);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbLeft in CaptureMouseButtons) and (GetCapture() <> Handle) then
+  begin
+    SetCapture(Handle);
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMRButtonDBLCLK(var Message: TLMRButtonDblClk);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbRight in CaptureMouseButtons) and (GetCapture() <> Handle) then
+  begin
+    SetCapture(Handle);
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMMButtonDBLCLK(var Message: TLMMButtonDblClk);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbMiddle in CaptureMouseButtons) and (GetCapture() <> Handle) then
+  begin
+    SetCapture(Handle);
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMLButtonUp(var Message: TLMLButtonUp);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbLeft in CaptureMouseButtons) then
+  begin
+    if GetCapture() = Handle then
+    begin
+      ReleaseCapture();
+    end;
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMRButtonUp(var Message: TLMRButtonUp);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbRight in CaptureMouseButtons) then
+  begin
+    if GetCapture() = Handle then
+    begin
+      ReleaseCapture();
+    end;
+  end;
+
+  inherited;
+end;
+
+procedure TTurboCustomControl.WMMButtonUp(var Message: TLMMButtonUp);
+begin
+  if (TTurboControlStyle.NativeCaptureMouse in TurboControlStyle) and (mbMiddle in CaptureMouseButtons) then
+  begin
+    if GetCapture() = Handle then
+    begin
+      ReleaseCapture();
+    end;
+  end;
+
+  inherited;
 end;
 
 procedure TTurboCustomControl.SetParentBackground(const ParentBackground: Boolean);
